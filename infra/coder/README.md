@@ -44,6 +44,31 @@ version without prompts:
 coder update operator --use-parameter-defaults --yes
 ```
 
+## OpenChamber (agentic coding web UI)
+
+The workspace page has an **OpenChamber** button: a browser UI for opencode
+that runs **inside an egress-pinned msb sandbox**, not on the Mac.
+
+The openchamber kit normally installs OpenChamber from GitHub and npm on first
+boot, which a pinned sandbox cannot reach, so build an image with it
+preinstalled once (pinned base digest, OpenChamber 1.20.0 as the kit pins):
+
+```bash
+infra/coder/openchamber-image/build.sh
+```
+
+Then, from the workspace terminal, create a sandbox for a project. The kit
+reference comes from acq's catalog, egress stays pinned to the model host, and
+the UI is published on host loopback `:13000`, where the button points:
+
+```bash
+ACQ_EXTRA_KITS="$(ACQ_SCRIPT_DIR="$PWD" bash -c '. acq.backends/common.sh >/dev/null 2>&1; _acq_optin_kit_ref openchamber')" ACQ_EGRESS_PIN=openrouter.ai ACQ_MSB_PULL=never acq create opencode /path/to/project --clone --image localhost/acq/opencode-openchamber:1.20.0 --publish 13000:3000
+```
+
+In OpenChamber, add the project by its full path (inside the sandbox the clone
+is mounted at the same path as on the Mac). The button is a direct link rather
+than a Coder-proxied app because OpenChamber must be served from `/`.
+
 ## JupyterLab
 
 The workspace page has a **JupyterLab** button. On first start the template

@@ -155,6 +155,20 @@ resource "coder_app" "jupyter" {
   }
 }
 
+# OpenChamber, the agentic coding web UI, runs INSIDE an egress-pinned msb
+# sandbox (see infra/coder/openchamber-image/ and the README), which publishes
+# it on host loopback :13000. It is a single-page app that expects to own "/",
+# which Coder's path-based proxy cannot give it, so this is a plain link: the
+# browser and the sandbox are on the same Mac.
+resource "coder_app" "openchamber" {
+  agent_id     = coder_agent.main.id
+  slug         = "openchamber"
+  display_name = "OpenChamber"
+  icon         = "/icon/code.svg"
+  url          = "http://127.0.0.1:13000/"
+  external     = true
+}
+
 # Runs `coder agent` on this Mac while the workspace is started and stops it
 # when the workspace stops. The agent token reaches the process through its
 # environment, never its arguments, so it does not show up in `ps`.

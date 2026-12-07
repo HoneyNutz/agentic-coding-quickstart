@@ -44,6 +44,23 @@ version without prompts:
 coder update operator --use-parameter-defaults --yes
 ```
 
+## JupyterLab
+
+The workspace page has a **JupyterLab** button. On first start the template
+installs JupyterLab 4 into its own venv (Python 3.12 via `uv`, else `python3`)
+under `~/Library/Application Support/coderv2/jupyter/`, then serves it on
+`127.0.0.1:18888` through Coder's path-based app proxy. Notebooks live in
+`~/notebooks` (the `notebook_dir` parameter). Stopping the workspace stops
+JupyterLab and its kernels.
+
+Jupyter's own token is off because Coder authenticates the app (`share =
+"owner"`); Jupyter still refuses non-local `Host` headers and cross-origin API
+requests, and it listens on loopback only.
+
+**Notebooks run on the host as your macOS user, not inside an msb microVM.**
+Use them to drive and analyse sandbox runs (they can call `acq`), never to
+execute untrusted model output.
+
 ## Security notes
 
 - The workspace is an operator console with your user's full access to this

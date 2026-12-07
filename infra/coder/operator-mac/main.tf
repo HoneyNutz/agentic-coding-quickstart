@@ -31,10 +31,25 @@ data "coder_parameter" "project_dir" {
   mutable      = true
 }
 
+data "coder_parameter" "notebook_dir" {
+  name         = "notebook_dir"
+  display_name = "Notebook folder"
+  description  = "Folder JupyterLab opens. Created if missing."
+  type         = "string"
+  default      = pathexpand("~/notebooks")
+  mutable      = true
+}
+
 locals {
   state_dir = pathexpand("~/Library/Application Support/coderv2/operator-agents")
   pid_file  = "${local.state_dir}/${data.coder_workspace.me.id}.pid"
   log_file  = "${local.state_dir}/${data.coder_workspace.me.id}.log"
+
+  # JupyterLab is served through Coder's path-based app proxy, which forwards
+  # the full path, so Jupyter's base_url must match the app's path.
+  jupyter_port     = 18888
+  jupyter_base_url = "/@${data.coder_workspace_owner.me.name}/${data.coder_workspace.me.name}.main/apps/jupyter"
+  jupyter_pid_file = "${local.state_dir}/${data.coder_workspace.me.id}-jupyter.pid"
 }
 
 resource "coder_agent" "main" {
@@ -81,6 +96,65 @@ resource "coder_agent" "main" {
   }
 }
 
+# JupyterLab, in its own venv, on loopback only. Notebooks run on the HOST as
+# your macOS user, not inside an msb microVM: do not execute untrusted model
+# output here. Coder authenticates the app (share = "owner"), so Jupyter's own
+# token is off; it still rejects other Origins and non-local Host headers.
+resource "coder_script" "jupyterlab" {
+  agent_id     = coder_agent.main.id
+  display_name = "JupyterLab"
+  icon         = "/icon/jupyter.svg"
+  run_on_start = true
+  script       = <<-EOT
+    set -euo pipefail
+    app_dir="$HOME/Library/Application Support/coderv2/jupyter"
+    venv="$app_dir/venv"
+    mkdir -p "$app_dir" '${data.coder_parameter.notebook_dir.value}'
+    if [ ! -x "$venv/bin/jupyter-lab" ]; then
+      echo "Installing JupyterLab into $venv"
+      if command -v uv >/dev/null 2>&1; then
+        uv venv --quiet --python 3.12 "$venv"
+        uv pip install --quiet --python "$venv/bin/python" 'jupyterlab>=4,<5'
+      else
+        python3 -m venv "$venv"
+        "$venv/bin/pip" install --quiet 'jupyterlab>=4,<5'
+      fi
+    fi
+    pid_file='${local.jupyter_pid_file}'
+    if [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null; then
+      kill "$(cat "$pid_file")" || true
+    fi
+    nohup "$venv/bin/jupyter-lab" --no-browser \
+      --ServerApp.ip=127.0.0.1 \
+      --ServerApp.port=${local.jupyter_port} \
+      --ServerApp.port_retries=0 \
+      --ServerApp.base_url='${local.jupyter_base_url}' \
+      --ServerApp.token='' \
+      --ServerApp.password='' \
+      --ServerApp.allow_remote_access=False \
+      --ServerApp.root_dir='${data.coder_parameter.notebook_dir.value}' \
+      >"$app_dir/jupyterlab.log" 2>&1 </dev/null &
+    echo $! > "$pid_file"
+    echo "JupyterLab started (pid $(cat "$pid_file")), log: $app_dir/jupyterlab.log"
+  EOT
+}
+
+resource "coder_app" "jupyter" {
+  agent_id     = coder_agent.main.id
+  slug         = "jupyter"
+  display_name = "JupyterLab"
+  icon         = "/icon/jupyter.svg"
+  url          = "http://127.0.0.1:${local.jupyter_port}${local.jupyter_base_url}/"
+  subdomain    = false
+  share        = "owner"
+
+  healthcheck {
+    url       = "http://127.0.0.1:${local.jupyter_port}${local.jupyter_base_url}/api"
+    interval  = 5
+    threshold = 24
+  }
+}
+
 # Runs `coder agent` on this Mac while the workspace is started and stops it
 # when the workspace stops. The agent token reaches the process through its
 # environment, never its arguments, so it does not show up in `ps`.
@@ -89,7 +163,8 @@ resource "terraform_data" "agent_process" {
   triggers_replace = [coder_agent.main.id]
 
   input = {
-    pid_file = local.pid_file
+    pid_file         = local.pid_file
+    jupyter_pid_file = local.jupyter_pid_file
   }
 
   provisioner "local-exec" {
@@ -119,12 +194,15 @@ resource "terraform_data" "agent_process" {
   provisioner "local-exec" {
     when        = destroy
     interpreter = ["/bin/bash", "-c"]
-    command     = <<-EOT
-      pid_file='${self.input.pid_file}'
-      if [ -f "$pid_file" ]; then
-        kill "$(cat "$pid_file")" 2>/dev/null || true
-        rm -f "$pid_file"
-      fi
+    # Stop JupyterLab too: it is started with nohup, so it would otherwise
+    # outlive the agent.
+    command = <<-EOT
+      for pid_file in '${self.input.pid_file}' '${self.input.jupyter_pid_file}'; do
+        if [ -f "$pid_file" ]; then
+          kill "$(cat "$pid_file")" 2>/dev/null || true
+          rm -f "$pid_file"
+        fi
+      done
     EOT
   }
 }
